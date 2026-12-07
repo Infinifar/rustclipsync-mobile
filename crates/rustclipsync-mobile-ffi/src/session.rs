@@ -528,6 +528,14 @@ fn execute<R: Transport>(
     ) {
         return Ok(Response::Outcome(SyncOutcome::Paused));
     }
+    if (!engine.background_ready || !engine.direction_configured)
+        && matches!(
+            command,
+            Command::ReceiveInbox | Command::ReceiveBackground(_)
+        )
+    {
+        return Ok(Response::Outcome(SyncOutcome::Paused));
+    }
     let mut prepared_filter = match &command {
         Command::Filter(config) => Some(crate::filtering::compile(config)?),
         Command::Policy(_) => Some(crate::filtering::compile(&engine.filter_config)?),
@@ -558,6 +566,7 @@ fn execute<R: Transport>(
             }),
             Command::Check => {
                 if !engine.paused {
+                    engine.background_ready = false;
                     session.check()?;
                     engine.background_ready = true;
                 }
@@ -593,7 +602,7 @@ fn execute<R: Transport>(
                     BackgroundCapture, BackgroundClipboardSource, BackgroundSyncResult,
                     SyncDirection,
                 };
-                if !engine.background_ready {
+                if !engine.background_ready || !engine.direction_configured {
                     return Ok(Response::Background(BackgroundSyncResult {
                         sent: SyncOutcome::Paused,
                         received: SyncOutcome::Paused,
@@ -766,6 +775,7 @@ fn map_error(error: &SyncError) -> MobileError {
         SyncError::Conflict => MobileError::Conflict,
         SyncError::Expired => MobileError::Expired,
         SyncError::Remote(error) => match error {
+            error if error.is_retryable() => MobileError::Network,
             Error::InvalidUrl | Error::TooLarge => MobileError::InvalidInput,
             Error::Status(401 | 403) => MobileError::Pairing,
             Error::Status(409) => MobileError::Conflict,
@@ -777,14 +787,15 @@ fn map_error(error: &SyncError) -> MobileError {
                 | DirectionErrorCode::DeviceMismatch
                 | DirectionErrorCode::SessionRevoked
                 | DirectionErrorCode::VersionStale => MobileError::Pairing,
-                DirectionErrorCode::SessionOffline | DirectionErrorCode::RateLimited => {
-                    MobileError::Network
-                }
                 DirectionErrorCode::InvalidDirection | DirectionErrorCode::DirectionForbidden => {
                     MobileError::Protocol
                 }
+                DirectionErrorCode::SessionOffline | DirectionErrorCode::RateLimited => {
+                    MobileError::Network
+                }
             },
-            Error::Http(_) | Error::Io(_) | Error::Status(_) => MobileError::Network,
+            Error::Http(_) | Error::Io(_) | Error::SessionSuperseded => MobileError::Network,
+            Error::Status(_) => MobileError::Protocol,
             Error::Json(_) | Error::InvalidProfile | Error::HashMismatch | Error::Filtered => {
                 MobileError::Protocol
             }

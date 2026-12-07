@@ -1,6 +1,6 @@
 # 验证记录
 
-最新协议 3／core 0.4.0 结果见本页末尾的 2026-11-03 记录。下表保留 2026-11-01 的历史构建证据，不能代表当前 APK。
+Android 0.2.2／协议 3 的验证见本页末尾的 2026-12-07 记录。下表保留 2026-11-01 的历史构建证据。
 
 日期：2026-11-01。所有测试使用合成数据；没有读取真实剪贴板、账户、配对状态或密钥。
 
@@ -489,3 +489,16 @@ Binder Provider 均受 INTERACT_ACROSS_USERS_FULL 保护，后台服务保持私
 使用本机已有 SDK 36 和 JDK 17 执行 Gradle，Kotlin/AIDL 编译、9 项 JVM 测试、lint、
 调试及测试 APK 打包通过。本地打包未编译 Rust Android ABI，完整产物以 GitHub Android
 工作流为准。Porter / Shizuku 授权和后台读取尚未在真机验证。
+
+## 2026-12-07 移动端连接恢复
+
+- 修复前，方向确认失败后后台测试仍能读取并上传合成内容，普通 HTTP 客户端错误被当成
+  网络重试。Android JVM 用例复现仅发送模式缺少前台续传调度。修复后，这些回归用例通过。
+- 从 core 0.4.1 提交 `d5632141e0372b9654598661590f79ca9663f2fa` 导出的 32 个文件通过校验。
+  Rust facade 30 项测试、Clippy `-D warnings`、rustfmt 检查和 5 项 Python FFI 测试通过，
+  重新生成 Kotlin、Swift 和 Python 绑定。隔离 TLS 服务的 22 个 HTTPS 请求通过。
+- 现有 JDK 17、SDK 36、NDK 28.2 和 Gradle 8.13 完成 Android Debug 应用和测试 APK 打包、
+  lint 及 13 项 JVM 测试。ARM64 和 x86_64 的 Rust 库均完成构建。应用 APK 内所有动态库
+  的 ELF 段与 APK zipalign 通过 16 KiB 检查。
+- Android instrumentation 用例已编译。系统服务超时后的实际恢复、设备端剪贴板访问、
+  iOS Xcode 编译和场景运行仍待验证。本轮使用回环服务与合成数据。

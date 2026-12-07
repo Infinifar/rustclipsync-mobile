@@ -11,20 +11,14 @@ import android.os.Build
 import android.os.IBinder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /** User-started, bounded dataSync lifetime. Never restarted or started at boot. */
 class BackgroundSyncService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val session get() = (application as SyncApplication).session
-    private var polling: Job? = null
-    private val wake = Channel<Unit>(Channel.CONFLATED)
     private val privacyChanges = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
@@ -55,16 +49,6 @@ class BackgroundSyncService : Service() {
                     startForeground(InboxNotifications.SERVICE_ID, InboxNotifications.serviceNotification(this, session.direction, session.paused), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
                 } catch (_: RuntimeException) { session.serviceStopped(); stopSelf(); return START_NOT_STICKY }
                 if (!session.serviceStarted()) { stopSelf(); return START_NOT_STICKY }
-                session.backgroundWake = { wake.trySend(Unit); Unit }
-                wake.trySend(Unit)
-                if (polling == null) polling = scope.launch {
-                    while (isActive && session.backgroundEnabled && session.connected) {
-                        session.pollBackground()
-                        // Clipboard wake signals are coalesced; core owns send/receive transitions.
-                        withTimeoutOrNull(3_000) { wake.receive() }
-                    }
-                    stopSelf()
-                }
             }
             InboxNotifications.STOP -> { session.configureBackgroundRunning(false); stopSelf() }
             InboxNotifications.SHOW, InboxNotifications.HIDE, InboxNotifications.DISMISS -> {
@@ -92,12 +76,11 @@ class BackgroundSyncService : Service() {
     }
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Removing the UI task is not the notification's explicit Stop action.
-        if (!SyncSchedule.keepServiceOnTaskRemoval(session.backgroundEnabled, session.connected)) stopSelf()
+        if (!session.keepServiceOnTaskRemoval()) stopSelf()
         super.onTaskRemoved(rootIntent)
     }
     override fun onDestroy() {
-        session.backgroundWake = null
-        wake.close(); scope.cancel()
+        scope.cancel()
         unregisterReceiver(privacyChanges)
         session.serviceStopped()
         stopForeground(STOP_FOREGROUND_REMOVE)

@@ -58,7 +58,7 @@ BindingSmokeTest 只用内存 Platform，通过 Kotlin → Rust → Kotlin 验�
 或生产服务。平台适配器的 Keystore、实际剪贴板、
 断网/重启和权限行为需要后续独立测试设备验证，不能用这项 smoke 替代。
 
-当前 core 0.4.0 使用 `/api/...`，要求协议 3／服务端 3.0.0；不回退到 `/v1`。
+当前 core 0.4.1 使用 `/api/...`，要求服务端版本至少为 3.0.0，并支持协议 3。
 服务器配置输入部署根地址（例如 `https://example.test/` 或 `https://example.test/sync/`），
 不附加 `/api` 或 `/v1`；端点拼接由 core 完成。
 

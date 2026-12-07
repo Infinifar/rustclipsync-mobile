@@ -2,6 +2,12 @@ package io.github.infinifar.rustclipsync
 
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -14,14 +20,19 @@ import io.github.infinifar.rustclipsync.bindings.MobileSession
 import io.github.infinifar.rustclipsync.bindings.Platform
 import io.github.infinifar.rustclipsync.bindings.SensitivePolicy
 import io.github.infinifar.rustclipsync.bindings.SessionStatus
+import io.github.infinifar.rustclipsync.bindings.reconnectDelayMs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** One process owner for UI and service; all entry points and observable state stay on main. */
 internal class SessionController(
@@ -34,20 +45,30 @@ internal class SessionController(
 ) {
     private val application = context.applicationContext
     private val connectionStore by lazy { credentials(application) }
+    private val connectivity = application.getSystemService(ConnectivityManager::class.java)
     private val preferences = application.getSharedPreferences("background-running-v2", Context.MODE_PRIVATE)
     private val syncPreferences = application.getSharedPreferences("sync-settings", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val cleanup = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     internal val notifications = InboxNotifications(application)
     internal val privilegedClipboard get() = (application as SyncApplication).privilegedClipboard
-    internal var backgroundWake: (() -> Unit)? = null
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+    private var scheduler: Job? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
     var captureUnavailable by mutableStateOf(false); private set
     private var native: MobileSession? = null
     private var platform: SessionPlatform? = null
     private var retiring: Job? = null
     private var epoch = 0L
+    private var intentEpoch = 0L
     private var startingService = false
     private var focused = false
+    private var directionDirty = true
+    private var storedConnection: ConnectionCredentials? = null
+    private var resumeRequested = false
+    private var waitForForeground = false
+    private var consecutiveFailures = 0u
+    private var reconnectAt = 0L
     private var selectedPolicy by mutableStateOf(SensitivePolicy.entries.firstOrNull {
         it.name == syncPreferences.getString("sensitive-policy", "DISABLED")
     } ?: SensitivePolicy.DISABLED)
@@ -60,6 +81,7 @@ internal class SessionController(
     var paused by mutableStateOf(syncPreferences.getBoolean("paused", false)); private set
     var pauseUpdating by mutableStateOf(false); private set
     var connected by mutableStateOf(false); private set
+    var resumeEnabled by mutableStateOf(syncPreferences.getBoolean("resume-connection", false)); private set
     // Application-owned memory survives Activity/locale recreation; never use rememberSaveable for secrets.
     var connectionServer by mutableStateOf("")
     var connectionUsername by mutableStateOf("")
@@ -78,17 +100,20 @@ internal class SessionController(
     // Native direction admission and generation invalidation remain serialized in the facade.
     fun configureDirection(value: SyncDirection) {
         if (value == direction || busy) return
-        fun save() {
-            direction = value
-            syncPreferences.edit().putString("direction", value.key).apply()
-            updateWriteAccess()
-            if (backgroundRunning) application.startService(Intent(application, BackgroundSyncService::class.java).setAction(InboxNotifications.START))
-        }
+        direction = value
+        directionDirty = true
+        syncPreferences.edit().putString("direction", value.key).apply()
+        native?.clipboardChanged()
+        updateWriteAccess()
+        syncNotification()
+        updateServiceTitle()
         if (connected) command {
-            updateDirection(io.github.infinifar.rustclipsync.bindings.SyncDirection.valueOf(value.name))
-            save()
+            confirmDirection(this)
             UiMessage(R.string.status_direction_changed)
-        } else { save(); statusText = UiMessage(R.string.status_direction_changed) }
+        } else {
+            statusText = UiMessage(R.string.status_direction_changed)
+            wakeSync()
+        }
     }
 
     fun configureFilter(value: FilterConfig) {
@@ -109,7 +134,7 @@ internal class SessionController(
                 if (error is CancellationException) throw error
                 statusText = UiMessage(R.string.filter_invalid_limits)
             }
-            finally { busy = false }
+            finally { busy = false; wakeSync() }
         }
     }
 
@@ -117,67 +142,82 @@ internal class SessionController(
     private var statusText by mutableStateOf(UiMessage(R.string.status_idle)); private set
 
     fun configurePause(value: Boolean) {
-        if (pauseUpdating || (!connected && busy)) return
-        fun save(selected: Boolean) {
-            paused = selected
-            syncPreferences.edit().putBoolean("paused", selected).apply()
-            native?.clipboardChanged()
-            updateWriteAccess()
-            syncNotification()
-            if (backgroundRunning) {
-                try { application.startService(Intent(application, BackgroundSyncService::class.java).setAction(InboxNotifications.START)) }
-                catch (_: RuntimeException) { /* Pausing still revokes local access. */ }
-            }
-        }
-        if (value) save(true)
+        if (pauseUpdating || (!connected && busy) || (value == paused && !resumeRequested)) return
+        resumeRequested = !value
+        if (value) savePause(true)
         val session = native
-        if (!connected || session == null) {
-            save(value)
+        if (session == null) {
+            resumeRequested = false
+            if (!value) savePause(false)
             statusText = UiMessage(if (value) R.string.sync_paused else R.string.sync_resumed)
+            wakeSync(immediateReconnect = true)
+            return
+        }
+        if (!value && !connected && resumeEnabled) {
+            wakeSync(immediateReconnect = true)
             return
         }
         val version = epoch
         pauseUpdating = true
         scope.launch {
             try {
+                if (!value) confirmDirection(session)
                 session.setPaused(value)
                 if (version == epoch) {
-                    save(value)
-                    status = session.status()
+                    resumeRequested = false
+                    savePause(value)
+                    val updated = session.status()
+                    if (version != epoch) return@launch
+                    status = updated
                     statusText = UiMessage(if (value) R.string.sync_paused else R.string.sync_resumed)
-                    backgroundWake?.invoke()
                 }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
-                if (version == epoch) statusText = safeError(error)
-            } finally { pauseUpdating = false }
+                if (version == epoch) handleFailure(error)
+            } finally {
+                if (version == epoch) { pauseUpdating = false; wakeSync() }
+            }
         }
+    }
+
+    private fun savePause(value: Boolean) {
+        paused = value
+        syncPreferences.edit().putBoolean("paused", value).apply()
+        native?.clipboardChanged()
+        updateWriteAccess()
+        syncNotification()
+        updateServiceTitle()
     }
 
     init {
         scope.launch {
             try {
                 val value = withContext(Dispatchers.IO) { connectionStore.load() }
-                if (value != null) {
+                storedConnection = value
+                if (value == null) saveResumeIntent(false) else {
                     connectionServer = value.server; connectionUsername = value.username; connectionPassword = value.password
                     savedCredentials = true
                     credentialMessage = UiMessage(R.string.credentials_restored)
                 }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
+                saveResumeIntent(false)
                 credentialLoadFailed = true
                 credentialMessage = UiMessage(R.string.credentials_load_failed)
-            } finally { credentialsBusy = false }
+            } finally { credentialsBusy = false; wakeSync() }
         }
     }
 
     fun forgetCredentials() {
         if (busy || connected || credentialsBusy) return
+        saveResumeIntent(false)
+        retireSession()
         credentialsBusy = true
         busy = true
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { connectionStore.clear() }
+                storedConnection = null
                 connectionServer = ""; connectionUsername = ""; connectionPassword = ""
                 savedCredentials = false; credentialLoadFailed = false
                 credentialMessage = UiMessage(R.string.credentials_deleted)
@@ -189,72 +229,119 @@ internal class SessionController(
     }
 
     fun connect(server: String, username: String, password: String, policy: SensitivePolicy) {
-        if (busy || credentialsBusy || credentialLoadFailed || native != null || !foreground || !focused) return
-        val version = ++epoch
+        if (busy || credentialsBusy || credentialLoadFailed || connected || paused || !foreground || !focused) return
+        saveResumeIntent(false)
+        retireSession()
+        waitForForeground = false
         selectedPolicy = policy
+        scope.launch { attemptConnection(ConnectionCredentials(server, username, password), explicit = true) }
+    }
+
+    private suspend fun attemptConnection(connection: ConnectionCredentials, explicit: Boolean) {
+        val version = epoch
+        val intent = intentEpoch
         busy = true
-        scope.launch {
-            try {
+        try {
+            val session = native ?: run {
                 retiring?.join()
+                if (version != epoch || !foreground || !focused) return
                 val (adapter, key) = withContext(Dispatchers.IO) { resources(application) }
-                if (version != epoch) { key.fill(0); adapter.revoke(); return@launch }
-                val session = try { open(MobileConfig(server, username, password, key, policy), adapter) }
-                    finally { key.fill(0) }
-                platform = adapter; native = session
-                adapter.syncPaused(paused)
-                adapter.focus(focused); adapter.observe(session)
-                if (paused) session.setPaused(true)
-                session.updateDirection(io.github.infinifar.rustclipsync.bindings.SyncDirection.valueOf(direction.name))
-                session.updateFilter(filterConfig())
-                session.check()
-                val value = session.status()
-                if (version == epoch) {
-                    connectionServer = server; connectionUsername = username; connectionPassword = password
-                    credentialsBusy = true
-                    try {
-                        withContext(Dispatchers.IO) { connectionStore.save(ConnectionCredentials(server, username, password)) }
-                        savedCredentials = true
-                        credentialMessage = UiMessage(R.string.credentials_saved)
-                    } catch (error: Exception) {
-                        if (error is CancellationException) throw error
-                        credentialMessage = UiMessage(R.string.credentials_save_failed)
-                    } finally { credentialsBusy = false }
+                if (version != epoch || !foreground || !focused) {
+                    key.fill(0); adapter.revoke(); return
                 }
-                if (version == epoch) {
-                    status = value; connected = true; statusText = UiMessage(R.string.status_connected)
-                    startBackgroundIfEnabled()
-                }
-            } catch (error: Exception) {
-                if (error is CancellationException) throw error
-                if (version == epoch) { close(); statusText = safeError(error) }
-            } finally { if (version == epoch) { busy = false; backgroundWake?.invoke() } }
+                platform = adapter
+                val opened = try {
+                    open(MobileConfig(connection.server, connection.username, connection.password, key, selectedPolicy), adapter)
+                } finally { key.fill(0) }
+                native = opened
+                adapter.focus(focused)
+                adapter.observe(opened)
+                updateWriteAccess()
+                opened
+            }
+            session.updateFilter(filterConfig())
+            if (version != epoch) return
+            session.updatePolicy(selectedPolicy)
+            if (version != epoch) return
+            confirmDirection(session)
+            if (version != epoch) return
+            if (resumeRequested) session.setPaused(false) else session.check()
+            val value = session.status()
+            if (version != epoch) return
+            if (explicit) rememberSuccessfulConnection(connection, intent)
+            if (version != epoch) return
+            if (resumeRequested) { resumeRequested = false; savePause(false) }
+            connectionServer = connection.server; connectionUsername = connection.username; connectionPassword = connection.password
+            status = value; connected = true; statusText = UiMessage(R.string.status_connected)
+            consecutiveFailures = 0u; reconnectAt = 0L
+            updateWriteAccess()
+            startBackgroundIfEnabled()
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            if (version == epoch) {
+                if (error is MobileException.Clipboard && resumeEnabled && foreground && !focused) {
+                    statusText = safeError(error) // A restored upload may need validation after focus returns.
+                } else handleFailure(error, connecting = true)
+            }
+        } finally {
+            if (version == epoch) busy = false
+            if (explicit) wakeSync()
         }
     }
 
+    private suspend fun rememberSuccessfulConnection(connection: ConnectionCredentials, intent: Long) {
+        credentialsBusy = true
+        try {
+            withContext(Dispatchers.IO) { connectionStore.save(connection) }
+            storedConnection = connection
+            savedCredentials = true
+            credentialMessage = UiMessage(R.string.credentials_saved)
+            if (intent == intentEpoch) saveResumeIntent(true)
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            credentialMessage = UiMessage(R.string.credentials_save_failed)
+        } finally { credentialsBusy = false }
+    }
+
+    private suspend fun confirmDirection(session: MobileSession) {
+        if (!directionDirty) return
+        session.updateDirection(io.github.infinifar.rustclipsync.bindings.SyncDirection.valueOf(direction.name))
+        if (session === native) { directionDirty = false; updateWriteAccess(); syncNotification() }
+    }
+
+    private fun saveResumeIntent(value: Boolean) {
+        if (!value) ++intentEpoch
+        resumeEnabled = value
+        syncPreferences.edit().putBoolean("resume-connection", value).apply()
+    }
+
     fun uiVisible(value: Boolean) {
+        if (value && !foreground) waitForForeground = false
         foreground = value
         updateWriteAccess()
         native?.clipboardChanged() // Invalidate an in-flight receive across a lifecycle transition.
         if (value) {
             notifications.mask(); refreshNotificationAuthorization(); privilegedClipboard.refreshPermission(); startBackgroundIfEnabled()
             // Recreated activities also refresh the running FGS title after a per-app locale change.
-            if (backgroundRunning) {
-                try { application.startService(Intent(application, BackgroundSyncService::class.java).setAction(InboxNotifications.START)) }
-                catch (_: RuntimeException) { /* The existing service stays bounded by its system lifetime. */ }
-            }
+            updateServiceTitle()
         }
         else {
             clipboardFocus(false)
-            if (!backgroundEnabled || (!backgroundRunning && !startingService)) close()
-            else { syncNotification(); backgroundWake?.invoke() }
+            if (!backgroundEnabled || (!backgroundRunning && !startingService)) retireSession()
+            else syncNotification()
         }
+        refreshScheduler()
+        wakeSync(immediateReconnect = value)
     }
 
     fun clipboardFocus(value: Boolean) {
-        focused = value && foreground
+        val newFocus = value && foreground
+        if (newFocus == focused) return
+        focused = newFocus
         platform?.focus(focused)
         native?.clipboardChanged()
-        if (focused) backgroundWake?.invoke()
+        if (focused) startBackgroundIfEnabled()
+        wakeSync(immediateReconnect = focused)
     }
 
     fun configureBackgroundRunning(value: Boolean) {
@@ -266,34 +353,46 @@ internal class SessionController(
             startingService = false; backgroundRunning = false
             notifications.clear()
             application.stopService(Intent(application, BackgroundSyncService::class.java))
-            if (!foreground) close()
+            if (!foreground) retireSession()
         }
+        refreshScheduler()
+        wakeSync()
     }
 
     private fun updateWriteAccess() {
         platform?.syncPaused(paused)
-        platform?.backgroundRead(!paused && backgroundEnabled && backgroundRunning && direction.sends && !foreground)
-        platform?.backgroundWrite(!paused && backgroundEnabled && backgroundRunning && direction.receives && !foreground)
-        privilegedClipboard.requireSource(!paused && backgroundEnabled && backgroundRunning && direction.sends && !foreground)
-        privilegedClipboard.wake = { native?.clipboardChanged(); backgroundWake?.invoke() }
+        val confirmed = connected && !paused && !directionDirty
+        val background = confirmed && backgroundEnabled && backgroundRunning && !foreground
+        platform?.foregroundWrite(confirmed && direction.receives && foreground)
+        platform?.backgroundRead(background && direction.sends)
+        platform?.backgroundWrite(background && direction.receives)
+        privilegedClipboard.requireSource(background && direction.sends)
+        privilegedClipboard.wake = { native?.clipboardChanged(); wakeSync() }
     }
 
     private fun startBackgroundIfEnabled() {
-        if (!backgroundEnabled || !connected || !foreground || backgroundRunning || startingService) return
+        if (!backgroundEnabled || !connected || !foreground || !focused || waitForForeground || backgroundRunning || startingService) return
         startingService = true
         try { application.startForegroundService(Intent(application, BackgroundSyncService::class.java).setAction(InboxNotifications.START)) }
         catch (_: RuntimeException) {
             startingService = false
             statusText = UiMessage(R.string.status_service_denied)
-            if (!foreground) close()
         }
+    }
+
+    private fun updateServiceTitle() {
+        if (!backgroundRunning) return
+        try { application.startService(Intent(application, BackgroundSyncService::class.java).setAction(InboxNotifications.START)) }
+        catch (_: RuntimeException) { /* The existing service stays bounded by its system lifetime. */ }
     }
 
     fun serviceStarted(): Boolean {
         startingService = false
-        backgroundRunning = backgroundEnabled && connected
+        backgroundRunning = backgroundEnabled && (connected || (backgroundRunning && resumeEnabled && native != null))
         updateWriteAccess()
         syncNotification()
+        refreshScheduler()
+        wakeSync()
         return backgroundRunning
     }
 
@@ -301,16 +400,22 @@ internal class SessionController(
         startingService = false; backgroundRunning = false
         updateWriteAccess()
         notifications.clear()
-        if (!foreground) close()
+        if (!foreground && native != null) retireSession()
+        refreshScheduler()
+        wakeSync()
     }
 
     fun serviceTimedOut() {
-        // End this run without changing the user's persistent opt-in or restarting in a loop.
-        close()
+        // Android restores the eligible budget when the user returns to a foreground Activity.
+        waitForForeground = true
+        retireSession()
         statusText = UiMessage(R.string.status_service_timeout)
     }
 
-    fun notificationEligible(): Boolean = !paused && direction.receives && backgroundEnabled && backgroundRunning && connected && selectedPolicy == SensitivePolicy.ENCRYPTED_INBOX
+    fun keepServiceOnTaskRemoval(): Boolean = SyncSchedule.keepServiceOnTaskRemoval(
+        backgroundEnabled, connected || (resumeEnabled && native != null && backgroundRunning))
+
+    fun notificationEligible(): Boolean = !paused && !directionDirty && direction.receives && backgroundEnabled && backgroundRunning && connected && selectedPolicy == SensitivePolicy.ENCRYPTED_INBOX
 
     val inboxNotificationReady: Boolean get() = notificationEligible() && notificationAuthorized && status?.inbox != null
     val inboxNotificationHint: String get() = when {
@@ -337,22 +442,85 @@ internal class SessionController(
         syncNotification()
     }
 
+    private fun wakeSync(immediateReconnect: Boolean = false) {
+        if (immediateReconnect) reconnectAt = 0L
+        wake.trySend(Unit)
+    }
+
+    private fun refreshScheduler() {
+        if (!foreground && !backgroundRunning) {
+            scheduler?.cancel(); scheduler = null
+            networkCallback?.let { connectivity.unregisterNetworkCallback(it) }
+            networkCallback = null
+            return
+        }
+        if (scheduler != null) return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            private var defaultNetwork: Network? = null
+            private var validated: Boolean? = null
+
+            override fun onAvailable(network: Network) {
+                if (networkCallback !== this) return
+                defaultNetwork = network; validated = null
+                wakeSync(immediateReconnect = true)
+            }
+
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                if (networkCallback !== this || network != defaultNetwork) return
+                val usable = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                if (usable && validated == false) wakeSync(immediateReconnect = true)
+                validated = usable
+            }
+        }
+        try {
+            connectivity.registerDefaultNetworkCallback(callback, Handler(Looper.getMainLooper()))
+            networkCallback = callback
+        } catch (_: RuntimeException) { /* Foreground wakeups and timed recovery remain available. */ }
+        scheduler = scope.launch(start = CoroutineStart.LAZY) {
+            while (isActive) {
+                val connection = storedConnection
+                val wait = when {
+                    connection != null && !connected && !busy && !credentialsBusy && !pauseUpdating &&
+                        SyncSchedule.canReconnect(resumeEnabled, !credentialLoadFailed, paused && !resumeRequested,
+                            foreground, focused, backgroundRunning, native != null, waitForForeground) -> {
+                        val delay = reconnectAt - SystemClock.elapsedRealtime()
+                        if (delay > 0) delay else {
+                            attemptConnection(connection, explicit = false)
+                            continue
+                        }
+                    }
+                    scheduledTick() != SyncSchedule.Tick.NONE -> {
+                        pollBackground()
+                        3_000L
+                    }
+                    else -> null
+                }
+                if (wait == null) wake.receive() else withTimeoutOrNull(wait) { wake.receive() }
+            }
+        }
+        scheduler?.start()
+    }
+
+    private fun scheduledTick() = SyncSchedule.tick(backgroundEnabled, backgroundRunning, connected,
+        busy || pauseUpdating || directionDirty, foreground, focused, direction.receives,
+        pending = status?.hasPending == true, paused = paused)
+
     /** A scheduling tick, not an upload retry loop. Core owns all receive/ack rules. */
     suspend fun pollBackground() {
-        if (paused || pauseUpdating) return
-        refreshNotificationAuthorization()
-        privilegedClipboard.refresh()
-        when (SyncSchedule.tick(backgroundEnabled, backgroundRunning, connected, busy, foreground, focused, direction.receives)) {
+        when (scheduledTick()) {
             SyncSchedule.Tick.NONE -> return
+            SyncSchedule.Tick.FOREGROUND_PENDING -> {
+                perform { UiMessage.outcome(retryPending()) }
+                return
+            }
             SyncSchedule.Tick.FOREGROUND_RECEIVE -> {
-                perform {
-                    if (this@SessionController.status?.hasPending == true) retryPending()
-                    UiMessage.outcome(receive())
-                }
+                perform { UiMessage.outcome(receive()) }
                 return
             }
             SyncSchedule.Tick.BACKGROUND -> Unit
         }
+        refreshNotificationAuthorization()
+        privilegedClipboard.refresh()
         perform {
             val source = if (direction.sends && privilegedClipboard.ready)
                 io.github.infinifar.rustclipsync.bindings.BackgroundClipboardSource.PRIVILEGED
@@ -385,9 +553,9 @@ internal class SessionController(
         finally { adapter.explicitCopy(null) { false } }
     }
 
-    fun send() { if (!paused && focused && direction.sends) command { UiMessage.outcome(sendClipboard()) } }
-    fun receive() { if (!paused && focused && direction.receives) command { UiMessage.outcome(receive()) } }
-    fun retry() { if (!paused && focused) command { UiMessage.outcome(retryPending()) } }
+    fun send() { if (!paused && !pauseUpdating && !directionDirty && focused && direction.sends) command { UiMessage.outcome(sendClipboard()) } }
+    fun receive() { if (!paused && !pauseUpdating && !directionDirty && focused && direction.receives) command { UiMessage.outcome(receive()) } }
+    fun retry() { if (!paused && !pauseUpdating && !directionDirty && focused) command { UiMessage.outcome(retryPending()) } }
     fun policy(value: SensitivePolicy) {
         if (busy) return
         fun save() {
@@ -411,7 +579,7 @@ internal class SessionController(
     fun clearInbox() { val id = status?.inbox?.id ?: return; command { clearInbox(id); notifications.clear(); UiMessage(R.string.status_inbox_cleared) } }
     private fun command(operation: suspend MobileSession.() -> UiMessage) { scope.launch {
         perform(operation)
-        if (!foreground && backgroundRunning) backgroundWake?.invoke()
+        wakeSync()
     } }
     private suspend fun perform(operation: suspend MobileSession.() -> UiMessage) {
         val session = native ?: return
@@ -424,26 +592,53 @@ internal class SessionController(
         } catch (error: Exception) {
             if (error is CancellationException) throw error
             if (version == epoch) {
-                if (error is MobileException.Storage || error is MobileException.Closed || error is MobileException.Internal) close()
-                else {
-                    val value = try { session.status() } catch (_: Exception) { null }
-                    if (version != epoch) return
-                    status = value
-                }
-                statusText = safeError(error)
+                val value = try { session.status() } catch (cancellation: CancellationException) { throw cancellation }
+                catch (_: Exception) { null }
+                if (version != epoch) return
+                status = value
+                handleFailure(error)
             }
         } finally { if (version == epoch) { busy = false; syncNotification() } }
     }
 
+    private fun handleFailure(error: Exception, connecting: Boolean = false) {
+        when {
+            error is MobileException.Network && resumeEnabled -> {
+                // Keep the native owner and its uncertain direction/data operations across retries.
+                connected = false
+                consecutiveFailures = (consecutiveFailures + 1u).coerceAtMost(6u)
+                reconnectAt = SystemClock.elapsedRealtime() + reconnectDelayMs(consecutiveFailures).toLong()
+                updateWriteAccess()
+                syncNotification()
+            }
+            connecting || error is MobileException.Network || error is MobileException.Storage ||
+                error is MobileException.Closed || error is MobileException.Internal || error is MobileException.Pairing ||
+                error is MobileException.Protocol || error is MobileException.ProtocolUnsupported -> {
+                saveResumeIntent(false)
+                retireSession()
+            }
+        }
+        statusText = safeError(error)
+        wakeSync()
+    }
+
     fun close() {
+        saveResumeIntent(false)
+        retireSession()
+        statusText = UiMessage(R.string.status_closed)
+    }
+
+    private fun retireSession() {
         ++epoch
+        resumeRequested = false; pauseUpdating = false; directionDirty = true
+        consecutiveFailures = 0u; reconnectAt = 0L
         startingService = false; backgroundRunning = false
         notifications.clear()
         privilegedClipboard.requireSource(false)
         application.stopService(Intent(application, BackgroundSyncService::class.java))
         platform?.revoke(); platform = null
         val session = native; native = null
-        connected = false; busy = false; status = null; statusText = UiMessage(R.string.status_closed)
+        connected = false; busy = false; status = null
         if (session != null) {
             session.requestClose()
             val previous = retiring
@@ -454,6 +649,8 @@ internal class SessionController(
                 finally { session.destroy() }
             }
         }
+        refreshScheduler()
+        wakeSync()
     }
     private fun safeError(error: Exception): UiMessage = UiMessage(when (error) {
         is MobileException.Closed -> R.string.error_closed

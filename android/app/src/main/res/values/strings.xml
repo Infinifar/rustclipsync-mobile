@@ -14,7 +14,7 @@
     <string name="notify_permission_title">Allow encrypted inbox notifications?</string>
     <string name="allow_notifications">Allow inbox notifications</string>
     <string name="sensitive_write_title">Allow automatic sensitive writes?</string>
-    <string name="close_session">Close session</string>
+    <string name="close_session">Disconnect</string>
     <string name="delete">Delete</string>
     <string name="delete_inbox_title">Delete inbox message?</string>
     <string name="delete_message">Delete message</string>
@@ -31,7 +31,7 @@
     <string name="enable">Enable</string>
     <string name="copy_sensitive">Copy sensitive content</string>
     <string name="password">Password</string>
-    <string name="connection_note">Connection details are encrypted with Android Keystore after a successful connection and restored when reopened. Enter the deployment base URL. Reconnect in the foreground.</string>
+    <string name="connection_note">Enter the deployment base URL. Save and connect encrypts your credentials with Android Keystore and allows reconnection when you return to the app. Disconnect turns this off.</string>
     <string name="notification_actions_note">Show and Hide keep the notification shade open; Copy closes it. Unlock before showing or copying.</string>
     <string name="sensitive_policy_prefix">"Sensitive policy: "</string>
     <string name="current_server">Current server</string>
@@ -52,7 +52,7 @@
     <string name="checking_updates">Checking…</string>
     <string name="check_updates">Check for updates</string>
     <string name="inbox_masked_note">Content is hidden by default and stored in the local encrypted inbox.</string>
-    <string name="background_limits">The system can delay or stop the service. Removing the task preserves the setting and attempts to keep the current sync running. After process death, force-stop or reboot, select Save and connect in the foreground. Clipboard source access and server connection are separate. Android 15+ dataSync time limits still apply.</string>
+    <string name="background_limits">The system can delay or stop the service. Removing the task preserves the setting and attempts to keep the current sync running. After process death, force-stop, reboot or a service timeout, open the app to restore an enabled connection. Android 15+ dataSync time limits still apply.</string>
     <string name="notification_settings">System notification settings</string>
     <string name="continue_permission">Continue</string>
     <string name="device_uuid">Device UUID</string>
@@ -91,8 +91,8 @@
     <string name="status_upload_only">Send-only mode does not receive in the background</string>
     <string name="status_idle">Manual foreground synchronization</string>
     <string name="error_sync">Synchronization failed</string>
-    <string name="status_service_timeout">Background operation reached the system time limit. Return to the app to enable it again.</string>
-    <string name="status_closed">Session closed; return to the foreground to reconnect</string>
+    <string name="status_service_timeout">Background operation reached the system time limit. An enabled connection can resume when you reopen the app.</string>
+    <string name="status_closed">Disconnected. Select Save and connect to resume.</string>
     <string name="status_copied">Sensitive content copied explicitly</string>
     <string name="status_connected">Connected</string>
     <string name="error_platform">Platform or secure storage unavailable; check settings and retry</string>
@@ -169,7 +169,7 @@
     <string name="review_sync_settings">Review sync and sensitive content settings</string>
     <string name="inbox_receive_filter_active">Incoming regex filtering is active; rejected messages do not enter the inbox.</string>
     <string name="error_protocol_unsupported">Server protocol unsupported. Use a RustClipSync server with protocol 3.</string>
-    <string name="credentials_restored">Saved connection restored. Select Save and connect to reconnect.</string>
+    <string name="credentials_restored">Saved connection details restored.</string>
     <string name="credentials_saved">Connection saved securely on this device.</string>
     <string name="credentials_save_failed">Connected, but the connection could not be saved. Keep the app open or enter the details again next time.</string>
     <string name="credentials_load_failed">The saved connection could not be decrypted or read. It has not been erased. To enter new details, explicitly delete the saved credentials below. Device pairing and inbox are separate.</string>

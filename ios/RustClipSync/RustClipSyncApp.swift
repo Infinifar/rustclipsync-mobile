@@ -8,7 +8,7 @@ struct RustClipSyncApp: App {
     var body: some Scene {
         WindowGroup {
             SyncView(session: session)
-                .onChange(of: phase) { _, value in if value != .active { session.close() } }
+                .onChange(of: phase, initial: true) { _, value in session.sceneChanged(value) }
         }
     }
 }
@@ -27,7 +27,10 @@ struct SyncView: View {
                 Section("连接") {
                     TextField("HTTPS 服务器地址", text: $server).textInputAutocapitalization(.never).autocorrectionDisabled()
                     TextField("账户", text: $username).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    SecureField("密码（仅本次内存会话）", text: $password)
+                    SecureField("密码", text: $password)
+                    if !session.connected && !session.busy {
+                        Toggle("返回前台时恢复连接", isOn: Binding(get: { session.resumeOnActive }, set: { session.configureResume($0) }))
+                    }
                 }.disabled(session.connected || session.busy)
                 Section("已标记的敏感内容") {
                     Picker("接收策略", selection: Binding(get: { policy }, set: { value in
@@ -44,12 +47,17 @@ struct SyncView: View {
                     if session.connected {
                         Button("发送当前剪贴板", action: session.send).disabled(session.busy)
                         Button("接收", action: session.receive).disabled(session.busy)
-                        Button("关闭会话", action: session.close)
+                        if session.status?.hasPending == true {
+                            Button("重试待处理事务", action: session.retry).disabled(session.busy)
+                        }
                     } else {
                         Button("连接并注册设备") {
                             session.connect(server: server.trimmingCharacters(in: .whitespacesAndNewlines), username: username, password: password, policy: policy)
                             password = ""
                         }.disabled(session.busy || server.isEmpty)
+                    }
+                    if session.connected || session.reconnectAllowed {
+                        Button("断开连接", action: session.close)
                     }
                     if session.busy { ProgressView() }
                     Text(session.message)
@@ -63,7 +71,7 @@ struct SyncView: View {
                     }
                 }
                 Section {
-                    Text("离开前台即关闭；不在后台监视剪贴板。读取可能触发系统粘贴许可。首次注册不回放服务器旧消息。")
+                    Text("同步仅在前台运行。开启自动重连后，凭据仅保留在本次应用进程内。前台可继续已保存的上传，发送新内容和接收仍需手动操作。读取可能触发系统粘贴许可。")
                 }
             }.navigationTitle("RustClipSync")
                 .privacySensitive()

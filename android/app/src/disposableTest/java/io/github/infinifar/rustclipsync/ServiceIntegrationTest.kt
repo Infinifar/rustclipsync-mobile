@@ -155,7 +155,7 @@ class ServiceIntegrationTest {
             val first = "synthetic background inbox alpha"
             val second = "synthetic background inbox beta"
             publish(first, true)
-            // Exercise the real service's 30-second scheduler for the first receive.
+            // Let the running service admit the controller's scheduled first receive.
             eventually("scheduled masked inbox") { inbox()?.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?.let { value -> value.length >= 7 && value.all { it == '*' } } == true }
             assertEquals(reads, b.reads.get()); assertEquals(0, b.writes.get())
             assertEncrypted(b, first)

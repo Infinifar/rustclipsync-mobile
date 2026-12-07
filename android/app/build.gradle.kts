@@ -15,8 +15,8 @@ android {
         applicationId = "io.github.infinifar.rustclipsync" + if (disposableIntegration) ".disposable" else ""
         minSdk = 31
         targetSdk = 36
-        versionCode = 8
-        versionName = if (disposableIntegration) "0.2.1-disposable" else "0.2.1"
+        versionCode = 9
+        versionName = if (disposableIntegration) "0.2.2-disposable" else "0.2.2"
         buildConfigField("String", "BUILD_REVISION", "\"$revision\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }

@@ -42,8 +42,10 @@ Activity/View；撤销后不向旧 UI 交付正文。平台只适配来源，不
 
 ## 调度与共享层
 
-前台已连接会话显式启动 dataSync 前台服务，不从开机或进程重启自动连接。
-服务每 30 秒调度一次，剪贴板变化合并唤醒，不以定时器重写 core 重试算法。
+应用在有焦点的前台完成连接确认后，按后台运行设置启动 dataSync 前台服务。开机和进程重启
+后，恢复连接等待用户打开应用。正在运行的前台服务可在同一 native 会话内恢复临时网络故障。
+每个同步 tick 完成后等待 3 秒，剪贴板变化合并唤醒。连接失败的退避独立于同步 tick，发送与
+确认事务继续使用 core 的重试规则。
 共享 sync_background(PendingOnly/Privileged) 在同一串行执行线程调用 core 的
 record_local / record_clear / flush / pull_background；必须先完成前台 check。
 只读模式不访问剪贴板；特权读取失败保留已有事务，接收仍按 core 状态允许的条件继续。
@@ -73,11 +75,14 @@ MyUI 最终交互由用户验收。显示仅读取当前项最多 2,000 字符�
 ## 系统边界
 
 Android 15+ dataSync 累计运行时限仍适用（每 24 小时 6 小时；回前台重置）。Doze、断网、厂商限制可能延迟服务，不承诺实时或无限常驻。
-停止、划掉任务、超时立即撤销来源与 native 入口，再异步等待 core；UI 不 join。
-服务 START_NOT_STICKY；划掉任务保留后台设置和仍有效的当前服务，系统超时停止当前会话但保留设置；系统杀死进程、强行停止或重启后仍需在前台重新连接。凭据独立加密保存。
+停止或超时立即撤销来源与 native 入口，再异步等待 core。划掉任务会保留系统允许的当前服务。
+服务返回 START_NOT_STICKY。超时、进程退出、强行停止和设备重启后，已启用的连接在下次打开
+应用并获得焦点后恢复。断开连接、清除凭据和不可重试的连接错误会关闭自动重连。暂停设置
+在重开应用后仍生效。连接凭据独立加密保存。
 
-iOS 仅移动端，当前保持前台手动同步，后续需要 APNs、令牌管理和受系统调度的接收。
-不借用音频/定位保活；本功能没有 Xcode 编译或 iOS 真机结论。
+iOS 前台发送新内容和接收均需手动操作，已持久化事务可在前台继续。系统弹窗等短暂失活时
+暂停剪贴板访问，进入后台时释放会话。用户可在连接前选择返回前台时重连，凭据仅存在应用进程内。
+本功能没有 Xcode 编译或 iOS 真机结论。
 
 官方依据（实施时核对）：
 
@@ -88,11 +93,13 @@ iOS 仅移动端，当前保持前台手动同步，后续需要 APNs、令牌�
 - [复制与敏感标记](https://developer.android.com/develop/ui/views/touch-and-input/copy-paste)。
 - [前台服务类型与 dataSync 权限](https://developer.android.com/develop/background-work/services/fgs/service-types)。
 - [Android 15+ 前台服务超时及测试](https://developer.android.com/develop/background-work/services/fgs/timeout)。
+- [Android 应用默认网络回调](https://developer.android.com/reference/android/net/ConnectivityManager#registerDefaultNetworkCallback(android.net.ConnectivityManager.NetworkCallback,%20android.os.Handler))。
 - [POST_NOTIFICATIONS：拒绝授权不禁止启动 FGS，但不在通知栏展示](https://developer.android.com/develop/ui/compose/notifications/notification-permission)。
 - [通知操作与直接 Activity PendingIntent](https://developer.android.com/develop/ui/compose/notifications/create-notification)。
 - [原生操作在展开通知中显示](https://developer.android.com/reference/android/app/Notification.Builder#addAction(android.app.Notification.Action))。
 - [显式分组与系统自动分组](https://developer.android.com/develop/ui/views/notifications/group)。
 - [Apple 后台策略与有限运行时间](https://developer.apple.com/documentation/backgroundtasks/choosing-background-strategies-for-your-app)。
+- [SwiftUI 场景生命周期](https://developer.apple.com/documentation/swiftui/scenephase) 与 [网络路径变更监视](https://developer.apple.com/documentation/network/nwpathmonitor)。
 
 core 来源固定为 `1a8ec6b97cc925fcbbbf51f9b8c8e31f97f1ea4e`，在 core 仓库
 `codex/mobile-background-inbox` 分支开发；未推送 core 的公共上游。mobile 包含该提交的完整
@@ -103,16 +110,15 @@ Android 对没有本应用写入 origin 的本地文本使用系统 ClipDescript
 前台与后台来源一致；同一快照不会重记，用户再次复制相同文本仍可成为新事件。
 此标记只用于平台事件观察，不改变 core 的消息 UUID 或协议。
 
-### 后台生命周期与接收调度修复
+### 前台恢复与待处理事务
 
-划掉最近任务不再把后台开关永久写成关闭，系统允许时保留已连接的服务；系统超时
-只停止本次会话并保留开关，不循环重启。进程被杀、强行停止或重启后仍需前台重新连接。
-开启后台运行且连接成功后，App 前台有焦点时也自动接收；前台发送仍使用发送按钮。
-服务每个已完成的 tick 后等待 3 秒，网络请求时间另计，不保证固定延迟。
-连接结束和窗口重新获得焦点会唤醒接收。剪贴板来源授权与服务端连接是独立条件。
+Android 成功“保存并连接”一次后保留前台重连意愿。旧安装只保存过凭据时，需要重新确认一次。
+只有临时网络错误触发 1 至 30 秒退避。默认网络恢复或窗口重新获得焦点可提前尝试。
+方向修改先保存本地选择，等待服务端确认期间暂停自动收发。后台开关启用时，应用有焦点就能
+自动接收。所有方向均可在有焦点时处理已保存的事务，新的前台发送仍使用发送按钮。
 
 遇到旧上传冲突或超过重试期限时，后台同步与重试入口调用 core 的持久化安全跳过：
 取消旧上传及当时排队项、保留系统剪贴板、跳过当时远端消息，继续处理后续新消息。
 恢复后的复制来源先建立观察基线，避免把保留的旧剪贴板再次作为新上传。
 普通网络失败仍保留事务；存储、身份和 epoch 错误不会被伪装成恢复成功。
-“有待处理的事务”也可能只是等待确认，不等于已确定冲突；前台接收循环会先处理待办。
+“有待处理的事务”包含等待确认。前台独立调度待处理事务和接收，续传不会重新读取剪贴板。

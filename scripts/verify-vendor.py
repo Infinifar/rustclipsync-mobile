@@ -2,18 +2,22 @@
 import hashlib
 import json
 from pathlib import Path
+import tomllib
 
 root = Path(__file__).resolve().parents[1]
 source = root / 'vendor' / 'rustclipsync-core'
 provenance = json.loads((root / 'vendor' / 'core-provenance.json').read_text())
-workspace = (root / 'Cargo.toml').read_text()
-replacement = (root / '.cargo' / 'config.toml').read_text()
-for text in [workspace, replacement]:
-    if provenance['source_url'] not in text or provenance['revision'] not in text:
-        raise SystemExit('Core dependency and vendor provenance disagree')
-checksum = json.loads((source / '.cargo-checksum.json').read_text())
+workspace = tomllib.loads((root / 'Cargo.toml').read_text())
+dependency = workspace['workspace']['dependencies']['rustclipsync-core']
+release = tomllib.loads((source / 'Cargo.toml').read_text())['package']['version']
+if (root / dependency['path']).resolve() != source or dependency['version'] != '=' + release:
+    raise SystemExit('Core dependency does not target the versioned source snapshot')
+checksum_bytes = (source / '.cargo-checksum.json').read_bytes()
+if hashlib.sha256(checksum_bytes).hexdigest() != provenance['snapshot_checksums_sha256']:
+    raise SystemExit('Core checksum manifest and provenance disagree')
+checksum = json.loads(checksum_bytes)
 actual = {str(file.relative_to(source)): hashlib.sha256(file.read_bytes()).hexdigest()
           for file in source.rglob('*') if file.is_file() and file.name != '.cargo-checksum.json'}
-if actual != checksum['files'] or len(actual) != provenance['upstream_file_count']:
-    raise SystemExit('Vendored core changed; regenerate from the verified upstream commit')
-print('Unchanged core vendor files verified:', len(actual), provenance['revision'])
+if actual != checksum['files'] or len(actual) != provenance['snapshot_file_count']:
+    raise SystemExit('Vendored core changed; regenerate the pinned snapshot')
+print('Core vendor files verified:', len(actual), provenance['snapshot_kind'], provenance['revision'])

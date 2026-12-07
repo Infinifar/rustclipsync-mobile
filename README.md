@@ -6,8 +6,8 @@ Standalone Android clipboard sync with a Kotlin / Jetpack Compose UI and a share
 Rust/UniFFI engine over [rustclipsync-core](https://github.com/Infinifar/rustclipsync-core).
 The Swift/SwiftUI iPhone/iPad client is in development; this release contains Android only.
 
-[Download Android 0.2.1](https://github.com/Infinifar/rustclipsync-mobile/releases/tag/v0.2.1)
-· [Release notes](releases/0.2.1.md)
+[Download Android 0.2.2](https://github.com/Infinifar/rustclipsync-mobile/releases/tag/v0.2.2)
+· [Release notes](releases/0.2.2.md)
 · [RustClipSync Server](https://github.com/Infinifar/rustclipsync-server)
 · [Desktop client](https://github.com/Infinifar/rustclipsync-desktop)
 · [Omaclipsync](https://github.com/Infinifar/omaclipsync)
@@ -23,11 +23,13 @@ The Swift/SwiftUI iPhone/iPad client is in development; this release contains An
 
 ## Connect and sync
 
-Android **12+**; the signed APK contains **ARM64 and x86_64**. Requires **Server 3.0.0 / protocol 3** and pinned core **0.4.0**. Enter the HTTPS deployment base URL without appending `/api` or `/v1`, then select **Save and connect**. Initial pairing does not replay old messages.
+The signed APK supports Android **12+** on **ARM64 and x86_64**. It uses core **0.4.1** and requires **Server 3.0.0 or later with protocol 3**. Enter the HTTPS deployment base URL without appending `/api` or `/v1`, then select **Save and connect**. Initial pairing does not replay old messages.
 
-Choose direction and sensitive policy in Settings. Enable Run in background to receive automatically; ordinary incoming messages write the system clipboard, while marked sensitive messages obey the selected policy. Foreground sending remains manual. Pause disables both automatic and manual transfers; explicit copying from the existing inbox remains available. Pause discards unsent local candidates through core; committed requests cannot be recalled.
+Choose direction and sensitive policy in Settings. Enable Run in background to receive automatically while the app is open or its service is running. Ordinary messages write the system clipboard, and marked sensitive messages follow the selected policy. Use Send for a new foreground copy. An already-saved upload can continue while the app has focus even with background operation off. Pause blocks automatic and manual transfers and lets you explicitly copy from the existing inbox. It discards unsent local candidates through core. Committed requests cannot be recalled.
 
-Removing the recent task retains the background preference and attempts to keep the live service. Android/OEM service limits still apply. Process death, force-stop or reboot requires foreground reconnection; neither saved credentials nor clipboard source authorization starts a connection on its own.
+After Save and connect succeeds and saves your credentials, returning to the app can restore the connection after process death, force-stop, reboot or a service timeout. Disconnect turns off automatic reconnection, and Pause stays in effect when you reopen the app. For credentials saved by an earlier release, select Save and connect once to enable this behavior. Removing the recent task retains the background preference and attempts to keep the live service within Android and device limits.
+
+While the app has focus or the Android sync service is running, temporary connection failures retry automatically. The app retries sooner when Android reports that the network is back.
 
 Run one sync client per Android clipboard. If using the standalone app, disable the separate RustClipSync module in the Fcitx5 keyboard to avoid competing writers.
 
@@ -45,7 +47,7 @@ Unmarked text cannot reliably be classified as sensitive. In particular, the [ch
 
 Connection credentials and core RCS1 state are stored encrypted in separate no-backup files. HTTPS protects transport; this is not end-to-end encryption. Do not publish credentials, pairing tokens, state keys or clipboard bodies.
 
-**Upgrading:** version 0.2.1 uses the same release certificate as 0.2.0 and supports in-place upgrades. Earlier temporary debug APKs have a different certificate under the same package name and cannot be overwritten. See [migration instructions](releases/0.2.1.md). Subsequent official updates use the same certificate. Public certificate and CI process: [SIGNING.md](SIGNING.md).
+Version 0.2.2 uses the existing release certificate and supports in-place upgrades from 0.2.1. For earlier temporary debug APKs with the same package name, see the [migration instructions](releases/0.1.5.md). The certificate and CI process are documented in [SIGNING.md](SIGNING.md).
 
 ## Development and validation
 

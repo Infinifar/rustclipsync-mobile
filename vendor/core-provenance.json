@@ -1,8 +1,10 @@
 {
-  "git_archive_sha256": "1475084484eaf8f186a181d0eb97775db202e261139f6cf7d5bef99f7beb30f7",
+  "git_archive_sha256": "4f8c0b02ae0aaba6152103290fe7e3b84f2dfc6938e92d097dd787be06b37a83",
   "license": "MIT",
-  "revision": "5e9af2917e309c8a5b49bf975ff2e0e1fac25343",
+  "revision": "d5632141e0372b9654598661590f79ca9663f2fa",
+  "snapshot_checksums_sha256": "717511c40433e094852f8ea5090fb8bff0d2582dcad13af72905f24b0fb3a6d2",
+  "snapshot_file_count": 32,
+  "snapshot_kind": "git-archive",
   "source_url": "https://github.com/Infinifar/rustclipsync-core.git",
-  "upstream_file_count": 31,
-  "upstream_tree": "8d2ae224e0fcb97dd8698982e03857dac2d6a957"
+  "upstream_tree": "06761b9bf350edba0aae42d4e0b2458d479d8c77"
 }

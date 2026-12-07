@@ -6,8 +6,8 @@
 [rustclipsync-core](https://github.com/Infinifar/rustclipsync-core)。
 Swift/SwiftUI iPhone/iPad 客户端仍在开发，本次只发布 Android APK。
 
-[下载 Android 0.2.1](https://github.com/Infinifar/rustclipsync-mobile/releases/tag/v0.2.1)
-· [发布说明](releases/0.2.1.md)
+[下载 Android 0.2.2](https://github.com/Infinifar/rustclipsync-mobile/releases/tag/v0.2.2)
+· [发布说明](releases/0.2.2.md)
 · [服务端](https://github.com/Infinifar/rustclipsync-server)
 · [桌面客户端](https://github.com/Infinifar/rustclipsync-desktop)
 · [Omaclipsync 插件](https://github.com/Infinifar/omaclipsync)
@@ -23,15 +23,19 @@ Swift/SwiftUI iPhone/iPad 客户端仍在开发，本次只发布 Android APK。
 
 ## 连接与使用
 
-支持 **Android 12+、ARM64 与 x86_64**。需 **服务端 3.0.0／协议 3**，固定 core **0.4.0**。
+支持 **Android 12+、ARM64 与 x86_64**。使用 core **0.4.1**，需要 **3.0.0 或更新且支持协议 3 的服务端**。
 服务器填写 HTTPS 部署根地址，不追加 `/api` 或 `/v1`，点击“保存并连接”。首次配对不重放旧消息。
 
 在设置中选择方向及敏感策略。开启后台运行后自动接收：普通消息写入系统剪贴板，
-敏感消息遵守所选策略；前台发送仍使用发送按钮。暂停会阻断自动及手动收发，仍可明确复制
+敏感消息遵守所选策略。前台用发送按钮获取新的剪贴板内容；已保存的上传可以在应用有焦点时续传，
+即使后台运行已关闭。暂停会阻断自动及手动收发，仍可明确复制
 已有的敏感收件项。暂停通过 core 清理未发送候选，已经提交的请求无法撤回。
 
-划掉最近任务保留后台设置，系统允许时继续当前服务；Android 和厂商后台限制仍适用。
-进程被杀、强行停止或重启后需前台重新连接。保存了凭据或授予剪贴板来源权限并不等于已连接。
+“保存并连接”成功并保存凭据后，进程退出、强行停止、设备重启或服务超时，都可在重新打开应用后恢复连接。
+点击“断开连接”会关闭自动重连。重新打开应用时仍遵守暂停设置。旧版已保存凭据的用户需要再点一次
+“保存并连接”。划掉最近任务会保留后台设置，系统允许时继续当前服务。
+
+应用有焦点或 Android 同步服务正在运行时，临时连接故障会自动重试。系统报告网络恢复后，客户端会提前尝试。
 
 同一手机只启用一个剪贴板同步客户端。使用独立 App 时，请关闭小企鹅输入法中单独的
 RustClipSync 模块，避免两个客户端互相写入。
@@ -52,9 +56,8 @@ RustClipSync 模块，避免两个客户端互相写入。
 连接凭据与 core RCS1 状态分别加密存入不参与备份的私有文件。HTTPS 保护传输，
 当前不提供端到端加密；不要公开凭据、设备令牌、状态密钥或剪贴板正文。
 
-**升级**：0.2.1 与 0.2.0 沿用同一正式签名，可直接覆盖升级。此前同包名临时调试 APK 的签名不同，不能直接覆盖。请先阅读
-[迁移说明](releases/0.2.1.md)，自行保留所需内容；本工具不会自动卸载或删除数据。
-后续正式版沿用同一证书覆盖升级。[签名及公钥证书](SIGNING.md)。
+0.2.2 沿用正式签名，可从 0.2.1 直接覆盖升级。早期同包名临时调试 APK 的用户请先阅读
+[迁移说明](releases/0.1.5.md)。证书与 CI 发布流程见 [SIGNING.md](SIGNING.md)。
 
 ## 开发与验证
 

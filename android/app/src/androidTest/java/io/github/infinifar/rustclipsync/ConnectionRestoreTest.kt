@@ -79,6 +79,36 @@ class ConnectionRestoreTest {
             assertNull(store.value)
         }
     }
+
+    @Test fun manualDisconnectClearsRestorationIntentAcrossControllers() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs = context.getSharedPreferences("sync-settings", 0)
+        val key = "resume-connection"
+        val had = prefs.contains(key)
+        val previous = prefs.getBoolean(key, false)
+        try {
+            prefs.edit().putBoolean(key, true).commit()
+            val store = Store()
+            val first = controller(store)
+            ready(first)
+            withContext(Dispatchers.Main) {
+                assertTrue(first.resumeEnabled)
+                assertFalse(first.connected)
+                first.close()
+                assertFalse(first.resumeEnabled)
+                assertTrue(first.savedCredentials)
+            }
+            val second = controller(store)
+            ready(second)
+            withContext(Dispatchers.Main) {
+                assertFalse(second.resumeEnabled)
+                assertFalse(second.connected)
+                assertTrue(second.savedCredentials)
+            }
+        } finally {
+            prefs.edit().apply { if (had) putBoolean(key, previous) else remove(key) }.commit()
+        }
+    }
     @Test fun stoppingASessionOrTimingOutDoesNotEraseBackgroundOptIn() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val prefs = context.getSharedPreferences("background-running-v2", 0)

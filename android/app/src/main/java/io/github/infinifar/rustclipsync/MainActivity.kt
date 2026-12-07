@@ -51,7 +51,11 @@ class MainActivity : ComponentActivity() {
         session = (application as SyncApplication).session
         setContent { AppTheme { mode, changeTheme -> SyncScreen(session, mode, changeTheme) } }
     }
-    override fun onResume() { super.onResume(); session.uiVisible(true) }
+    override fun onResume() {
+        super.onResume()
+        session.uiVisible(true)
+        session.clipboardFocus(window.decorView.hasWindowFocus())
+    }
     override fun onPause() { session.uiVisible(false); super.onPause() }
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
@@ -127,7 +131,10 @@ private fun SyncScreen(session: SessionController, theme: ThemeMode, changeTheme
                                 Note(context.translated(R.string.connection_note))
                                 if (session.credentialsBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
                                 Button(onClick = { session.connect(session.connectionServer.trim(), session.connectionUsername, session.connectionPassword, policy) },
-                                    enabled = editable && !session.credentialLoadFailed && session.connectionServer.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text(context.translated(R.string.connect_register)) }
+                                    enabled = editable && !session.paused && !session.credentialLoadFailed && session.connectionServer.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text(context.translated(R.string.connect_register)) }
+                                if (session.resumeEnabled) {
+                                    TextButton(onClick = session::close) { Text(context.translated(R.string.close_session)) }
+                                }
                                 if (session.savedCredentials || session.credentialLoadFailed) {
                                     TextButton(onClick = session::forgetCredentials, enabled = editable) { Text(context.translated(R.string.credentials_forget)) }
                                 }
@@ -143,7 +150,7 @@ private fun SyncScreen(session: SessionController, theme: ThemeMode, changeTheme
                             }
                             session.credentialMessage?.let { Note(it.resolve(context)) }
                         }
-                        if (session.connected || session.paused) {
+                        if (session.connected || session.resumeEnabled || session.paused) {
                             OutlinedButton(onClick = { session.configurePause(!session.paused) },
                                 enabled = !session.pauseUpdating && !session.credentialsBusy && (session.connected || !session.busy),
                                 modifier = Modifier.fillMaxWidth()) {

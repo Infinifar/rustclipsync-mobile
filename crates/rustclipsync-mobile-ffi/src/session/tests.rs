@@ -790,6 +790,55 @@ fn protocol3_errors_distinguish_an_incompatible_peer_from_retryable_network_erro
 }
 
 #[test]
+fn only_transient_http_statuses_are_retryable() {
+    for status in [408, 429, 500, 502, 503, 504] {
+        assert_eq!(
+            map_error(&SyncError::Remote(Error::Status(status))),
+            MobileError::Network
+        );
+    }
+    for status in [400, 404, 405, 422, 501, 505] {
+        assert_eq!(
+            map_error(&SyncError::Remote(Error::Status(status))),
+            MobileError::Protocol
+        );
+    }
+}
+
+#[test]
+fn reconnect_backoff_caps_after_a_long_outage() {
+    assert_eq!(crate::reconnect_delay_ms(1), 1_000);
+    assert_eq!(crate::reconnect_delay_ms(4), 8_000);
+    assert_eq!(crate::reconnect_delay_ms(6), 30_000);
+    assert_eq!(crate::reconnect_delay_ms(u32::MAX), 30_000);
+}
+
+#[test]
+fn background_cannot_capture_or_transfer_while_direction_confirmation_is_missing() {
+    block_on(async {
+        let platform = Arc::new(FakePlatform::default());
+        let remote = Remote::default();
+        let s = start(&platform, &remote, SensitivePolicy::EncryptedInbox);
+        s.check().await.unwrap();
+        *platform.clipboard.lock().unwrap() = Some(text("synthetic clipboard", false));
+        let reads = platform.reads.load(Ordering::SeqCst);
+        remote.fail_direction.store(true, Ordering::SeqCst);
+        assert_eq!(
+            s.update_direction(crate::SyncDirection::Upload).await,
+            Err(MobileError::ProtocolUnsupported)
+        );
+        let tick = s
+            .sync_background(crate::BackgroundClipboardSource::Privileged)
+            .await
+            .unwrap();
+        assert_eq!(tick.sent, SyncOutcome::Paused);
+        assert_eq!(platform.reads.load(Ordering::SeqCst), reads);
+        assert!(remote.data.lock().unwrap().attempts.is_empty());
+        s.shutdown().await.unwrap();
+    });
+}
+
+#[test]
 fn protocol3_disabling_sensitive_content_keeps_ordinary_receives_working() {
     for direction in [crate::SyncDirection::Both, crate::SyncDirection::Download] {
         block_on(async {

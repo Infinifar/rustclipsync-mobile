@@ -1,7 +1,0 @@
-[source.core-upstream]
-git = "https://github.com/Infinifar/rustclipsync-core.git"
-rev = "5e9af2917e309c8a5b49bf975ff2e0e1fac25343"
-replace-with = "core-vendor"
-
-[source.core-vendor]
-directory = "vendor"

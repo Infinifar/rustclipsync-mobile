@@ -25,7 +25,7 @@ private final class MainRequest<T>: @unchecked Sendable {
 final class IOSPlatform: Platform, @unchecked Sendable {
     private let state: SecureState
     private let lock = NSLock()
-    private var active = true
+    private var active = false
     @MainActor private var observer: NSObjectProtocol?
     private static let originType = "io.github.infinifar.rustclipsync.origin"
     private static let sensitiveType = "io.github.infinifar.rustclipsync.sensitive"
@@ -36,9 +36,12 @@ final class IOSPlatform: Platform, @unchecked Sendable {
         }
     }
     @MainActor func revoke() {
-        lock.lock(); active = false; lock.unlock()
+        setActive(false)
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = nil
+    }
+    @MainActor func setActive(_ value: Bool) {
+        lock.lock(); active = value; lock.unlock()
     }
     private func isActive() -> Bool { lock.lock(); defer { lock.unlock() }; return active }
     private func onMain<T: Sendable>(_ operation: @escaping @MainActor @Sendable () throws -> T) throws -> T {

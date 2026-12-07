@@ -15,6 +15,7 @@ internal interface SessionPlatform : Platform {
     fun focus(value: Boolean)
     fun backgroundRead(value: Boolean) {}
     fun syncPaused(value: Boolean) {}
+    fun foregroundWrite(value: Boolean) {}
     fun backgroundWrite(value: Boolean)
     fun explicitCopy(id: String?, permitted: () -> Boolean)
     fun revoke()
@@ -29,6 +30,7 @@ internal class AndroidPlatform(context: Context, private val state: SecureState)
     // Main-thread only. A foreground service does not grant clipboard access.
     @Volatile private var focused = false
     @Volatile private var paused = false
+    private var allowForegroundWrite = false
     @Volatile private var allowBackgroundWrite = false
     @Volatile private var allowBackgroundRead = false
     private var copyId: String? = null
@@ -45,12 +47,13 @@ internal class AndroidPlatform(context: Context, private val state: SecureState)
     }
     override fun revoke() {
         gate.revoke()
-        copyId = null; copyPermitted = null; allowBackgroundWrite = false; allowBackgroundRead = false; focused = false
+        copyId = null; copyPermitted = null; allowForegroundWrite = false; allowBackgroundWrite = false; allowBackgroundRead = false; focused = false
         listener?.let { clipboard.removePrimaryClipChangedListener(it) }
         listener = null
     }
     override fun focus(value: Boolean) { focused = value }
     override fun syncPaused(value: Boolean) { paused = value }
+    override fun foregroundWrite(value: Boolean) { allowForegroundWrite = value }
     override fun backgroundRead(value: Boolean) { allowBackgroundRead = value }
     override fun backgroundWrite(value: Boolean) { allowBackgroundWrite = value }
     override fun explicitCopy(id: String?, permitted: () -> Boolean) { copyId = id; copyPermitted = if (id == null) null else permitted }
@@ -76,7 +79,7 @@ internal class AndroidPlatform(context: Context, private val state: SecureState)
         if (paused && copyId == null) throw AdapterException.Unavailable()
         if (copyId != null) {
             if (value.origin != copyId || !value.sensitive || copyPermitted?.invoke() != true) throw AdapterException.Unavailable()
-        } else if (!focused && !allowBackgroundWrite) throw AdapterException.Unavailable()
+        } else if (!(focused && allowForegroundWrite) && !allowBackgroundWrite) throw AdapterException.Unavailable()
         val clip = ClipData.newPlainText("RustClipSync", value.text)
         clip.description.extras = PersistableBundle().apply {
             putBoolean(SENSITIVE, value.sensitive)
